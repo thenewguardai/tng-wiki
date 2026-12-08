@@ -143,7 +143,7 @@ tng-wiki librarian  [--wiki <slug>] [--set <host> | --set-here | --clear]
 # Wiki access (the verbs your agent will call)
 tng-wiki query      [--wiki <slug>] [--json]
 tng-wiki read       <page> [--wiki <slug>] [--json]   # path, [[wikilink]], or unique page stem
-tng-wiki search     <query> [--wiki <slug>] [--regex] [--include-raw] [--json]
+tng-wiki search     <query> [--wiki <slug> | --all-wikis] [--regex] [--exact] [--limit <n>] [--include-raw] [--include-inbox] [--include-leads] [--json]
 tng-wiki sources    [--wiki <slug>] [--uncompiled] [--json]
 tng-wiki inbox      [--wiki <slug>] [--json]           # pending _inbox/ captures, every registered wiki
 
@@ -254,6 +254,10 @@ $ tng-wiki read opportunities/wiki-mcp-server.md --wiki ai-research
 
 Prints `[wiki] path:line: matching text` (grep-compatible). Use `--regex` for regex patterns. By default searches only compiled `wiki/` content - that's the canonical distilled knowledge.
 
+The query can be a word, a phrase or a whole question. An exact phrase is tried first. When it is nowhere and the query has several words, `search` ranks pages by the words they share with the query (BM25 with Porter stemming; words found in most pages carry no weight; no index and no models) and prints a few lines from each of the best ten, best page first, with a note on stderr. `--limit <n>` changes how many pages; `--exact` turns the fallback off, so no hits means the phrase is nowhere. A single word or identifier (`CVE-2026-0001`) that is nowhere never falls back. In `--json`, `matched` is `exact`, `words` or `none`, and word-ranked hits carry `rank` and `score`.
+
+Pass `--include-inbox` to also search pending `_inbox/` captures (tagged `[inbox]`): knowledge a session wrote down that the librarian has not filed yet. Captures are findable, never citable.
+
 Pass `--include-raw` to **search deep** into archival `raw/` sources as well. Use this when verifying claims, consulting originals, or when a detail might live in uncompiled source material. Each hit is tagged `[wiki]` or `[raw]` so you always know which layer it came from.
 
 ```bash
@@ -264,6 +268,11 @@ $ tng-wiki search karpathy
 $ tng-wiki search karpathy --include-raw
 [wiki] wiki/narratives/llm-knowledge-bases.md:12: Karpathy described the pattern
 [raw]  raw/announcements/2026-04-04-karpathy-llm-knowledge-bases.md:5: "There is room here for an incredible new product..."
+
+$ tng-wiki search "why did the clone wave start" --include-raw
+○ no exact match for "why did the clone wave start" - showing the closest pages by the words they share with it, best first (--exact turns this off)
+[wiki] wiki/timelines/llm-tooling-2026.md:8: Karpathy post catalyzes wave of clones
+[raw]  raw/announcements/2026-04-12-clone-roundup.md:3: A dozen clones started within a week of the post
 
 $ tng-wiki search "v\d+\.\d+\.\d+" --regex --wiki ai-research
 [wiki] wiki/entities/anthropic.md:42: Claude 4.6 (released v4.6.0)
