@@ -4,6 +4,15 @@ All notable changes to `tng-wiki` are documented here.
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`search` answers a whole question.** An exact phrase is still tried first and its hits are unchanged. When the phrase is nowhere and the query has several words, pages are now ranked by the words they share with the query (BM25 with light stemming; no index file, no models, no new dependency) and the best ten come back, best first, a few lines each. Before, a multi-word query that was not one exact phrase on one line returned nothing. Measured on 18 recall questions over four hubs (800 files), each typed whole: exact phrase put the right file in the top five 0 times; the ranked fallback 16 times (first place 15 times), against 17 to 18 for a vector index with a reranker tried the same day. `--all-wikis` ranks every wiki's pages against each other. `--limit <n>` sets how many pages; `--exact` turns the fallback off for callers that need "no hits" to mean the phrase is nowhere.
+- **`search --include-inbox`** also searches pending `_inbox/` captures, tagged `[inbox]`. A capture used to be unfindable through `search` until the librarian filed it. Captures stay uncitable.
+- **`--json` and the MCP `search` tool report `matched`** (`exact`, `words` or `none`); word-ranked hits carry `rank` and `score`. The MCP tool takes `exact`, `limit` and `include_inbox`.
+- When a search finds nothing, a stderr note names what was not searched (`raw/`, `_inbox/`) and the flag for each.
+
 ## [0.15.3] - 2026-09-28
 
 ### Fixed

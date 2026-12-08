@@ -5,6 +5,7 @@ import { insideRoot, walkMd } from './paths.js';
 import { isGroundable, checkGrounding, WARN_ISSUES, listDriftPages, listUnsourcedPages, listUnverifiedPages, loadLeadArchives, extractCitations } from './ground.js';
 import { workingTreeCounts, fileCommitDate } from './git-read.js';
 import { splitFrontmatter, parseScalars } from './frontmatter.js';
+import { rankDocs, tokenize } from './rank.js';
 
 // Nearest ancestor of `startDir` (inclusive) that is a tng-wiki wiki root
 // (has a .tng-wiki.json manifest), or null. Git-style: standing anywhere
@@ -128,52 +129,45 @@ export function readPage(wikiPath, relPath) {
 export function searchAllWikis(query, opts = {}, home) {
   const wikis = listWikis(loadRegistry(home));
   const searched = [];
-  const hits = [];
+  const docs = [];
   const errors = [];
   for (const w of wikis) {
     // A dead registration must surface, not silently contribute zero hits -
-    // searchWiki treats a missing tree as empty, so probe the manifest first.
+    // collectSearchDocs treats a missing tree as empty, so probe the manifest first.
     if (!existsSync(join(w.path, '.tng-wiki.json'))) {
       errors.push({ wiki: w.slug, error: `wiki path missing or not a wiki: ${w.path}` });
       continue;
     }
     try {
-      const wikiHits = searchWiki(w.path, query, opts);
+      const wikiDocs = collectSearchDocs(w.path, opts);
       searched.push(w.slug);
-      for (const h of wikiHits) hits.push({ wiki: w.slug, ...h });
+      for (const d of wikiDocs) docs.push({ ...d, wiki: w.slug });
     } catch (e) {
       errors.push({ wiki: w.slug, error: e.message });
     }
   }
-  return { searched, hits, errors };
+  // One pass over every wiki's pages, so the word fallback ranks them
+  // against each other and "what do I know about X" gets one best-first list.
+  const { matched, hits } = matchSearchDocs(docs, query, opts);
+  return { searched, hits, errors, matched };
 }
 
-export function searchWiki(wikiPath, query, { regex = false, includeRaw = false, includeLeads = false } = {}) {
-  if (!query) return [];
-  const pattern = regex
-    ? new RegExp(query, 'i')
-    : new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-
-  const hits = [];
+// Every page a search with these options covers, in output order: wiki/,
+// then raw/, then _inbox/, then lead archives. Each is { source, path,
+// lines, archive? }.
+function collectSearchDocs(wikiPath, { includeRaw = false, includeLeads = false, includeInbox = false } = {}) {
+  const docs = [];
   const scan = (dir, source, { base = wikiPath, extra = {} } = {}) => {
     for (const file of walkMd(dir)) {
-      const lines = readFileSync(file, 'utf8').split('\n');
-      lines.forEach((line, i) => {
-        if (pattern.test(line)) {
-          hits.push({
-            source,
-            ...extra,
-            path: relative(base, file),
-            line: i + 1,
-            text: line.trim(),
-          });
-        }
-      });
+      docs.push({ source, ...extra, path: relative(base, file), lines: readFileSync(file, 'utf8').split('\n') });
     }
   };
 
   scan(join(wikiPath, 'wiki'), 'wiki');
   if (includeRaw) scan(join(wikiPath, 'raw'), 'raw');
+  // Pending captures: knowledge a session wrote down that the librarian has
+  // not filed yet. Findable on request, tagged, and never citable.
+  if (includeInbox) scan(join(wikiPath, '_inbox'), 'inbox');
   if (includeLeads) {
     // Registered lead archives (.tng-wiki.json lead_archives) — external,
     // untrusted doc trees. Hit paths are relative to the archive root so they
@@ -192,8 +186,47 @@ export function searchWiki(wikiPath, query, { regex = false, includeRaw = false,
       }
     }
   }
+  return docs;
+}
 
-  return hits;
+// Exact first: every line containing the phrase (or matching the regex), in
+// page order, as before. Only when that finds nothing, and the query has
+// more than one word, fall back to ranking pages by the words they share
+// with the query. `exact: true` turns the fallback off, for callers that
+// need "no hits" to mean the phrase is nowhere.
+function matchSearchDocs(docs, query, { regex = false, exact = false, limit = 10 } = {}) {
+  if (!query) return { matched: 'none', hits: [] };
+  const pattern = regex
+    ? new RegExp(query, 'i')
+    : new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+  const hitFor = ({ lines, wiki, ...page }, line, text, extra = {}) => ({
+    ...(wiki === undefined ? {} : { wiki }), ...page, line, text, ...extra,
+  });
+
+  const hits = [];
+  for (const doc of docs) {
+    doc.lines.forEach((line, i) => {
+      if (pattern.test(line)) hits.push(hitFor(doc, i + 1, line.trim()));
+    });
+  }
+  if (hits.length > 0) return { matched: 'exact', hits };
+  if (regex || exact || new Set(tokenize(query)).size < 2) return { matched: 'none', hits };
+
+  rankDocs(docs, query, { limit }).forEach((ranked, index) => {
+    const score = Math.round(ranked.score * 1000) / 1000;
+    for (const { line, text } of ranked.lines) hits.push(hitFor(ranked.doc, line, text, { rank: index + 1, score }));
+  });
+  return { matched: hits.length > 0 ? 'words' : 'none', hits };
+}
+
+// { matched: 'exact' | 'words' | 'none', hits }. Word-fallback hits carry
+// `rank` (1 = best page) and `score`, a few lines per page, best page first.
+export function searchWikiDetailed(wikiPath, query, opts = {}) {
+  return matchSearchDocs(collectSearchDocs(wikiPath, opts), query, opts);
+}
+
+export function searchWiki(wikiPath, query, opts = {}) {
+  return searchWikiDetailed(wikiPath, query, opts).hits;
 }
 
 // #55: which raw/ paths the wiki actually rests on. The `compiled:` flag
