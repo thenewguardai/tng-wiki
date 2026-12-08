@@ -22,7 +22,9 @@ function positionals(args) {
   const out = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a === '--wiki' || a === '--page' || a === '--limit') { i++; continue; } // skip value-taking flags
+    if (a === '--wiki' || a === '--page') { i++; continue; } // skip value-taking flags
+    // --limit's value is a number; a flag right after it is a flag, not the value.
+    if (a === '--limit') { if (args[i + 1] !== undefined && !args[i + 1].startsWith('--')) i++; continue; }
     if (a.startsWith('--')) continue;
     out.push(a);
   }
@@ -97,6 +99,14 @@ export async function runRead(args) {
 }
 
 export async function runSearch(args) {
+  // --limit is checked first, so a missing value is reported as that and
+  // not as a missing query or a stray argument.
+  let limit = null;
+  if (args.some((a) => a === '--limit' || a.startsWith('--limit='))) {
+    const value = argValue(args, '--limit');
+    if (!value || !/^[1-9]\d*$/.test(value)) throw new Error('--limit takes a whole number of pages, 1 or more, as a separate word: --limit 5');
+    limit = Number(value);
+  }
   rejectSurplus('search', args, 1, 'Quote multi-word queries: tng-wiki search "two words".');
   const query = positionals(args)[0];
   if (!query) {
@@ -109,12 +119,8 @@ export async function runSearch(args) {
     includeLeads: args.includes('--include-leads'),
     includeInbox: args.includes('--include-inbox'),
     exact: args.includes('--exact'),
+    ...(limit ? { limit } : {}),
   };
-  if (args.includes('--limit')) {
-    const limit = Number(argValue(args, '--limit'));
-    if (!Number.isInteger(limit) || limit < 1) throw new Error('--limit takes a whole number of pages, 1 or more.');
-    opts.limit = limit;
-  }
   const hitTag = (h) => (h.source === 'raw' ? pc.yellow('[raw] ')
     : h.source === 'inbox' ? pc.blue('[inbox]')
     : h.source === 'lead' ? pc.magenta(`[lead:${h.archive}]`)

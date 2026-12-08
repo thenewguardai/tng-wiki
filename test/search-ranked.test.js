@@ -2,7 +2,7 @@
 // nowhere, and can cover _inbox/ captures. Exact-phrase hits are unchanged.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, chmodSync } from 'fs';
 import { join, dirname } from 'path';
 import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
@@ -59,17 +59,19 @@ function registerWikis(home, wikis) {
   writeFileSync(join(home, '.tng-wiki', 'registry.json'), JSON.stringify({ version: 1, default: Object.keys(wikis)[0], wikis: entries }));
 }
 
-test('stem and tokenize fold plurals and verb endings, on both sides the same way', () => {
-  assert.equal(stem('captures'), stem('capture'));
-  assert.equal(stem('files'), stem('file'));
-  assert.equal(stem('renamed'), stem('rename'));
-  assert.equal(stem('renaming'), stem('rename'));
-  assert.equal(stem('killing'), stem('killed'));
-  assert.equal(stem('killed'), 'kill');
-  assert.equal(stem('running'), 'run');
-  assert.equal(stem('boxes'), 'box');
-  assert.equal(stem('entries'), 'entry');
-  for (const kept of ['glass', 'bus', 'status', 'need', 'the', 'ssh']) assert.equal(stem(kept), kept);
+test('stem is the Porter stemmer: word forms fold onto one stem, the same way on both sides', () => {
+  const expected = {
+    caresses: 'caress', ponies: 'poni', relational: 'relat', conditional: 'condit', hopping: 'hop',
+    filing: 'file', agreed: 'agre', generalization: 'gener', killed: 'kill', running: 'run', boxes: 'box',
+    happy: 'happi', sky: 'sky', yes: 'ye', glass: 'glass',
+  };
+  for (const [word, stemmed] of Object.entries(expected)) assert.equal(stem(word), stemmed, word);
+  for (const family of [['note', 'notes', 'noted'], ['use', 'uses', 'used', 'using'], ['rename', 'renamed', 'renaming'], ['capture', 'captures', 'captured']]) {
+    assert.equal(new Set(family.map(stem)).size, 1, family.join(' '));
+  }
+  assert.notEqual(stem('notes'), stem('not'));
+  // Digits, short words, other alphabets and absurdly long tokens are matched as written.
+  for (const kept of ['v2', '2026', 'is', 'caf\u00e9s', 'a'.repeat(60) + 'ing']) assert.equal(stem(kept), kept);
   assert.deepEqual(tokenize('Long-running JOBS, killed!'), ['long', 'run', 'job', 'kill']);
   assert.deepEqual(tokenize('?!'), []);
 });
@@ -100,6 +102,31 @@ test('rankDocs works in a wiki of one or two pages, and ignores filler words in 
   }));
   const ranked = rankDocs(many, 'notes about the garden quince');
   assert.deepEqual(ranked.map((r) => r.doc.path), ['page-7.md']);
+
+  // A query made of nothing but words every page has must still rank pages,
+  // not come back empty because each word was written off as filler.
+  const common = rankDocs(many, 'garden notes', { limit: 30 });
+  assert.equal(common.length, 30);
+  assert.equal(common[0].doc.path, 'page-0.md');
+});
+
+test('the lines shown for a page carry its rarest query word, not the most filler', () => {
+  const filler = Array.from({ length: 25 }, (_, i) => ({ path: `filler-${i}.md`, lines: ['why do you get this and why do I get that'] }));
+  const target = {
+    path: 'target.md',
+    lines: ['Why do you get this?', 'Why do I get that?', 'Why do they get it?', 'Why do we get any?', 'The unit was killed by a signal.'],
+  };
+  const [best] = rankDocs([...filler, target], 'why do long jobs get killed', { linesPerDoc: 3 });
+  assert.equal(best.doc.path, 'target.md');
+  assert.deepEqual(best.lines, [{ line: 5, text: 'The unit was killed by a signal.' }]);
+});
+
+test('rankDocs reads pages through linesOf and keeps none of them', () => {
+  const reads = [];
+  const docs = [{ id: 'a', body: 'turnips keep well' }, { id: 'b', body: 'parsnips want sand' }];
+  const ranked = rankDocs(docs, 'where do turnips keep', { linesOf: (doc) => { reads.push(doc.id); return [doc.body]; } });
+  assert.deepEqual(ranked.map((r) => r.doc.id), ['a']);
+  assert.deepEqual(reads, ['a', 'b', 'a']);
 });
 
 test('an exact phrase still returns every matching line, in page order, with no rank', () => {
@@ -131,6 +158,24 @@ test('the fallback is off for --exact, for regex, and for a single word', () => 
     assert.deepEqual(searchWikiDetailed(root, 'payload.*zeppelin', { regex: true }), { matched: 'none', hits: [] });
     assert.deepEqual(searchWikiDetailed(root, 'zeppelin'), { matched: 'none', hits: [] });
     assert.deepEqual(searchWikiDetailed(root, 'zeppelin quasar'), { matched: 'none', hits: [] });
+  });
+});
+
+test('one identifier that is nowhere stays no hits, though its pieces are in the wiki', () => {
+  withWiki((root) => {
+    // "31" and "KB" are both on a page; "KB-31" as one word is not.
+    assert.deepEqual(searchWikiDetailed(root, 'KB-31'), { matched: 'none', hits: [] });
+    assert.deepEqual(searchWikiDetailed(root, 'payload.v31'), { matched: 'none', hits: [] });
+    assert.equal(searchWikiDetailed(root, 'KB-31 payload').matched, 'words');
+  });
+});
+
+test('exact hits keep the documented shape and key order', () => {
+  withWiki((root) => {
+    const [hit] = searchWiki(root, 'cold cellar');
+    assert.deepEqual(Object.keys(hit), ['source', 'path', 'line', 'text']);
+    const [ranked] = searchWiki(root, 'where do turnips keep through winter');
+    assert.deepEqual(Object.keys(ranked), ['source', 'path', 'line', 'text', 'rank', 'score']);
   });
 });
 
@@ -174,7 +219,36 @@ test('searchAllWikis ranks pages from every wiki against each other and reports 
     assert.equal(exact.matched, 'exact');
     assert.deepEqual(exact.hits.map((h) => h.wiki), ['alpha']);
     assert.equal(searchAllWikis('zeppelin quasar', {}, home).matched, 'none');
+    assert.deepEqual(Object.keys(exact.hits[0]), ['wiki', 'source', 'path', 'line', 'text']);
+
+    // An invalid regex is reported per wiki, and the sweep does not throw.
+    const broken = searchAllWikis('(', { regex: true }, home);
+    assert.deepEqual(broken.searched, []);
+    assert.deepEqual(broken.hits, []);
+    assert.deepEqual(broken.errors.map((e) => e.wiki).sort(), ['alpha', 'beta']);
+    assert.match(broken.errors[0].error, /Invalid regular expression/);
+    assert.throws(() => searchWiki(alpha, '(', { regex: true }), /Invalid regular expression/);
   } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('searchAllWikis: a wiki with an unreadable page lands in errors and the others still answer', { skip: process.getuid?.() === 0 }, () => {
+  const home = mkdtempSync(join(tmpdir(), 'tng-wiki-ranked-unreadable-'));
+  const locked = join(home, 'wikis', 'alpha', 'wiki', 'locked.md');
+  try {
+    const alpha = makeWiki(home, 'alpha', { 'wiki/locked.md': ['# Locked', '', 'cold cellar'] });
+    const beta = makeWiki(home, 'beta', { 'wiki/job-kills.md': PAGES['wiki/patterns/job-kills.md'] });
+    registerWikis(home, { alpha, beta });
+    chmodSync(locked, 0o000);
+    for (const query of ['terminal scope', 'why do long unattended jobs get killed']) {
+      const result = searchAllWikis(query, {}, home);
+      assert.deepEqual(result.searched, ['beta'], query);
+      assert.deepEqual(result.errors.map((e) => e.wiki), ['alpha'], query);
+      assert.equal(result.hits[0].wiki, 'beta', query);
+    }
+  } finally {
+    chmodSync(locked, 0o600);
     rmSync(home, { recursive: true, force: true });
   }
 });
@@ -206,8 +280,23 @@ test('CLI: the fallback is announced on stderr, stdout stays grep-style, --json 
     assert.equal(new Set(limited.hits.map((h) => h.path)).size, 1);
     assert.equal(JSON.parse(run('payload of about', '--wiki', 'alpha', '--json').stdout).matched, 'exact');
 
-    const badLimit = run('payload', '--wiki', 'alpha', '--limit', 'many');
-    assert.notEqual(badLimit.status, 0);
-    assert.match(badLimit.stderr, /--limit takes a whole number/);
+    for (const bad of [
+      ['payload', '--wiki', 'alpha', '--limit', 'many'],
+      ['payload', '--limit', '--wiki', 'alpha'],
+      ['--limit', 'payload wedged'],
+      ['payload', '--wiki', 'alpha', '--limit=3'],
+      ['payload', '--wiki', 'alpha', '--limit', '0x2'],
+      ['payload', '--wiki', 'alpha', '--limit', '0'],
+      ['payload', '--wiki', 'alpha', '--limit'],
+    ]) {
+      const result = run(...bad);
+      assert.notEqual(result.status, 0, bad.join(' '));
+      assert.match(result.stderr, /--limit takes a whole number/, bad.join(' '));
+    }
+
+    const identifier = run('KB-31', '--wiki', 'alpha');
+    assert.equal(identifier.status, 0);
+    assert.equal(identifier.stdout, '');
+    assert.match(identifier.stderr, /no hits/);
   });
 });
