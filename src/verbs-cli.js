@@ -1,6 +1,6 @@
 import pc from 'picocolors';
 import {
-  resolveWiki, queryIndex, readPage, resolvePagePath, searchWiki, searchAllWikis,
+  resolveWiki, queryIndex, readPage, resolvePagePath, searchWikiDetailed, searchAllWikis,
   listSources, listStalePages, listOrphanPages, roundsReport,
 } from './verbs.js';
 import {
@@ -18,11 +18,16 @@ function argValue(args, flag) {
 }
 
 // Every non-flag token, in order, skipping the values of value-taking flags.
-function positionals(args) {
+// `ownValueFlags` are value-taking flags of the calling verb alone: skipping
+// their value for every verb would let `ground --update-lock --limit 1` pass
+// as if the stray "1" belonged to something.
+function positionals(args, ownValueFlags = []) {
   const out = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--wiki' || a === '--page') { i++; continue; } // skip value-taking flags
+    // A flag right after one of these is a flag, not its value.
+    if (ownValueFlags.includes(a)) { if (args[i + 1] !== undefined && !args[i + 1].startsWith('--')) i++; continue; }
     if (a.startsWith('--')) continue;
     out.push(a);
   }
@@ -32,8 +37,8 @@ function positionals(args) {
 // Surplus positionals are an error, not noise: silently ignoring them let a
 // mistyped invocation fall through wiki resolution and operate on the DEFAULT
 // wiki - with --update-lock, a write to a wiki nobody named (#47).
-function rejectSurplus(verb, args, allowed = 0, hint = null) {
-  const extra = positionals(args).slice(allowed);
+function rejectSurplus(verb, args, allowed = 0, hint = null, ownValueFlags = []) {
+  const extra = positionals(args, ownValueFlags).slice(allowed);
   if (extra.length === 0) return;
   const takes = allowed === 0 ? 'takes no positional arguments' : `takes only ${allowed} positional argument${allowed === 1 ? '' : 's'}`;
   throw new Error(`unknown argument "${extra[0]}" - \`${verb}\` ${takes}. ${hint ?? `Did you mean --wiki ${extra[0]}?`}`);
@@ -97,26 +102,51 @@ export async function runRead(args) {
 }
 
 export async function runSearch(args) {
-  rejectSurplus('search', args, 1, 'Quote multi-word queries: tng-wiki search "two words".');
-  const query = positionals(args)[0];
+  // --limit is checked first, so a missing value is reported as that and
+  // not as a missing query or a stray argument.
+  let limit = null;
+  if (args.some((a) => a === '--limit' || a.startsWith('--limit='))) {
+    const value = argValue(args, '--limit');
+    if (!value || !/^[1-9]\d*$/.test(value)) throw new Error('--limit takes a whole number of pages, 1 or more, as a separate word: --limit 5');
+    limit = Number(value);
+  }
+  rejectSurplus('search', args, 1, 'Quote multi-word queries: tng-wiki search "two words".', ['--limit']);
+  const query = positionals(args, ['--limit'])[0];
   if (!query) {
-    process.stderr.write('Usage: tng-wiki search <query> [--wiki <slug> | --all-wikis] [--regex] [--include-raw] [--include-leads] [--json]\n');
+    process.stderr.write('Usage: tng-wiki search <query> [--wiki <slug> | --all-wikis] [--regex] [--exact] [--limit <n>] [--include-raw] [--include-inbox] [--include-leads] [--json]\n');
     process.exit(1);
   }
   const opts = {
     regex: args.includes('--regex'),
     includeRaw: args.includes('--include-raw'),
     includeLeads: args.includes('--include-leads'),
+    includeInbox: args.includes('--include-inbox'),
+    exact: args.includes('--exact'),
+    ...(limit ? { limit } : {}),
   };
   const hitTag = (h) => (h.source === 'raw' ? pc.yellow('[raw] ')
+    : h.source === 'inbox' ? pc.blue('[inbox]')
     : h.source === 'lead' ? pc.magenta(`[lead:${h.archive}]`)
     : pc.dim('[wiki]'));
+  // Notes go to stderr so stdout stays grep-style lines and nothing else.
+  const explain = (matched) => {
+    if (matched === 'words') {
+      process.stderr.write(`${pc.yellow('○')} no exact match for "${query}" - showing the closest pages by the words they share with it, best first (--exact turns this off)\n`);
+    } else if (matched === 'none') {
+      const unsearched = [
+        opts.includeRaw ? null : 'raw/ (--include-raw)',
+        opts.includeInbox ? null : '_inbox/ (--include-inbox)',
+      ].filter(Boolean);
+      if (unsearched.length > 0) process.stderr.write(`${pc.dim('○')} no hits. Not searched: ${unsearched.join(', ')}\n`);
+    }
+  };
 
   if (args.includes('--all-wikis')) {
     if (argValue(args, '--wiki')) throw new Error('--all-wikis and --wiki are mutually exclusive - pass one or the other.');
-    const { searched, hits, errors } = searchAllWikis(query, opts);
+    const { searched, hits, errors, matched } = searchAllWikis(query, opts);
     if (searched.length === 0 && errors.length === 0) throw new Error('No wikis registered. Run `tng-wiki register` or `tng-wiki init` first.');
-    maybeJson(args, { all_wikis: true, wikis: searched, query, hits, errors }, () => {
+    maybeJson(args, { all_wikis: true, wikis: searched, query, matched, hits, errors }, () => {
+      explain(matched);
       for (const h of hits) {
         process.stdout.write(`${pc.cyan(`[${h.wiki}]`)} ${hitTag(h)} ${h.path}:${h.line}: ${h.text}\n`);
       }
@@ -128,8 +158,9 @@ export async function runSearch(args) {
   }
 
   const wiki = wikiFromArgs(args);
-  const hits = searchWiki(wiki.path, query, opts);
-  maybeJson(args, { wiki: wiki.slug, query, hits }, () => {
+  const { matched, hits } = searchWikiDetailed(wiki.path, query, opts);
+  maybeJson(args, { wiki: wiki.slug, query, matched, hits }, () => {
+    explain(matched);
     for (const h of hits) {
       process.stdout.write(`${hitTag(h)} ${h.path}:${h.line}: ${h.text}\n`);
     }

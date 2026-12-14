@@ -102,6 +102,28 @@ test('ground --update-lock refuses the default-wiki fallback and writes nothing'
   }
 });
 
+// search's --limit takes a value; no other verb has it. A flag that eats the
+// next word for every verb would let `ground --update-lock --limit 1` through
+// and bless citations nobody reviewed.
+test('--limit and its value are only accepted by search; ground rejects them and writes nothing', () => {
+  const { home, wikiPath } = makeHome();
+  try {
+    const r = run(['ground', '--update-lock', '--limit', '1'], { home, cwd: wikiPath });
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stderr, /unknown argument "1"/);
+    assert.ok(!existsSync(join(wikiPath, 'wiki', '.tng-wiki.lock.json')), 'lockfile must not be created');
+
+    const q = run(['query', '--limit', 'demo'], { home, cwd: wikiPath });
+    assert.equal(q.status, 1);
+    assert.match(q.stderr, /unknown argument "demo"/);
+
+    const s = run(['search', 'index', '--limit', '1'], { home, cwd: wikiPath });
+    assert.equal(s.status, 0, s.stderr);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('ground --update-lock still works from inside the wiki and via --wiki', () => {
   const { home, wikiPath, neutral } = makeHome();
   try {
