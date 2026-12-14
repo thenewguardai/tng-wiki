@@ -583,7 +583,7 @@ It writes a managed nudge block into a local agent file (`CLAUDE.local.md` for C
 
 ### Shell-less / chat-app agents (Claude Desktop, ChatGPT Desktop, web UIs)
 
-These can only call MCP servers - no Bash. `tng-wiki-mcp` ships alongside `tng-wiki` (same `npm i -g @thenewguard/tng-wiki` installs both) and exposes seven MCP tools: `list_wikis`, `query`, `read`, `search`, `sources`, `stale`, `orphans`. Each tool routes through the registry so every wiki you've registered is reachable by slug.
+These can only call MCP servers - no Bash. `tng-wiki-mcp` ships alongside `tng-wiki` (same `npm i -g @thenewguard/tng-wiki` installs both) and exposes nine MCP tools: `list_wikis`, `query`, `read`, `search`, `sources`, `inbox`, `stale`, `orphans`, `ground`. Each tool routes through the registry so every wiki you've registered is reachable by slug.
 
 **Claude Desktop** - edit `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) or `%APPDATA%\Claude\claude_desktop_config.json` (Windows):
 
