@@ -80,6 +80,13 @@ export function stem(word) {
   return startsWithY ? `y${w.slice(1)}` : w;
 }
 
+// A copy of `text` that shares no memory with the string it was cut from.
+// A line taken out of a page with split() or trim() can keep the whole page
+// alive for as long as the line is; results must not hold their pages.
+export function detach(text) {
+  return Buffer.from(text, 'utf8').toString('utf8');
+}
+
 export function tokenize(text) {
   const tokens = [];
   for (const match of text.toLowerCase().matchAll(/[\p{L}\p{N}]+/gu)) tokens.push(stem(match[0]));
@@ -118,10 +125,14 @@ export function rankDocs(docs, query, { limit = 10, linesPerDoc = 3, linesOf = (
   // A word found in more than half the pages ("the", "how", "many") says
   // nothing about which page is meant, so it gets no weight: the ranking
   // ignores filler without a stopword list. Two exceptions: a small wiki,
-  // where every word is in "half the pages", and a query made of nothing but
-  // such words, which would otherwise match no page at all.
+  // where every word is in "half the pages", and a query whose words, as far
+  // as the wiki has them at all, are all such words ("llama server" in a wiki
+  // about llama servers), which would otherwise match no page. In that
+  // second case a page must hold more than half of the query's words, so
+  // "the zyzzyva" finds nothing instead of every page that says "the", while
+  // a whole question with one word the wiki never uses still finds its page.
   const isFiller = (n) => total >= FILLER_MIN_DOCS && n > total / 2;
-  const onlyFiller = [...containing.values()].every(isFiller);
+  const onlyFiller = containing.size > 0 && [...containing.values()].every(isFiller);
   const weight = new Map();
   for (const [term, n] of containing) {
     weight.set(term, !onlyFiller && isFiller(n) ? 0 : Math.log(1 + (total - n + 0.5) / (n + 0.5)));
@@ -129,6 +140,7 @@ export function rankDocs(docs, query, { limit = 10, linesPerDoc = 3, linesOf = (
 
   const scored = [];
   for (const s of stats) {
+    if (onlyFiller && s.frequency.size * 2 <= terms.size) continue;
     let score = 0;
     for (const [term, tf] of s.frequency) {
       score += (weight.get(term) * tf * (K1 + 1)) / (tf + K1 * (1 - B + (B * s.length) / averageLength));
@@ -151,7 +163,7 @@ export function rankDocs(docs, query, { limit = 10, linesPerDoc = 3, linesOf = (
       .sort((a, b) => b.lineWeight - a.lineWeight || a.line - b.line)
       .slice(0, linesPerDoc)
       .sort((a, b) => a.line - b.line)
-      .map(({ line, text }) => ({ line, text }));
+      .map(({ line, text }) => ({ line, text: detach(text) }));
     return { doc, score, lines };
   });
 }

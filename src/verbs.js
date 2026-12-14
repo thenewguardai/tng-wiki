@@ -1,11 +1,11 @@
-import { readFileSync, existsSync, statSync, readdirSync } from 'fs';
+import { readFileSync, existsSync, statSync, readdirSync, openSync, readSync, closeSync } from 'fs';
 import { basename, dirname, join, relative, resolve, sep } from 'path';
 import { loadRegistry, getDefault, getWiki, listWikis } from './registry.js';
 import { insideRoot, walkMd } from './paths.js';
 import { isGroundable, checkGrounding, WARN_ISSUES, listDriftPages, listUnsourcedPages, listUnverifiedPages, loadLeadArchives, extractCitations } from './ground.js';
 import { workingTreeCounts, fileCommitDate } from './git-read.js';
 import { splitFrontmatter, parseScalars } from './frontmatter.js';
-import { rankDocs } from './rank.js';
+import { rankDocs, detach } from './rank.js';
 
 // Nearest ancestor of `startDir` (inclusive) that is a tng-wiki wiki root
 // (has a .tng-wiki.json manifest), or null. Git-style: standing anywhere
@@ -172,8 +172,14 @@ function listSearchPages(wikiPath, { includeRaw = false, includeLeads = false, i
   list(join(wikiPath, 'wiki'), 'wiki');
   if (includeRaw) list(join(wikiPath, 'raw'), 'raw');
   // Pending captures: knowledge a session wrote down that the librarian has
-  // not filed yet. Findable on request, tagged, and never citable.
-  if (includeInbox) list(join(wikiPath, '_inbox'), 'inbox');
+  // not filed yet. Findable on request, tagged, and never citable. Whatever
+  // `tng-wiki inbox` counts as pending is searched, not only markdown: a
+  // capture can be a .txt or a log. Anything that is not text is skipped.
+  if (includeInbox) {
+    for (const item of listInboxItems(wikiPath) || []) {
+      pages.push({ source: 'inbox', path: item.path, file: join(wikiPath, item.path), lenient: false, anyType: !item.path.endsWith('.md') });
+    }
+  }
   if (includeLeads) {
     // Registered lead archives (.tng-wiki.json lead_archives) — external,
     // untrusted doc trees. Hit paths are relative to the archive root so they
@@ -200,10 +206,24 @@ function listSearchPages(wikiPath, { includeRaw = false, includeLeads = false, i
 // an error, unless `tolerant` (the second read of a page already read once).
 function pageLines(page, { tolerant = false } = {}) {
   try {
+    if (page.anyType && !looksLikeText(page.file)) return [];
     return readFileSync(page.file, 'utf8').split('\n');
   } catch (err) {
     if (err?.code && (page.lenient || tolerant)) return [];
     throw err;
+  }
+}
+
+// Text has no NUL byte; images, archives and other binaries have one early.
+// Only the start is read, so a large binary in _inbox/ costs nothing.
+function looksLikeText(file) {
+  const fd = openSync(file, 'r');
+  try {
+    const start = Buffer.alloc(8192);
+    const length = readSync(fd, start, 0, start.length, 0);
+    return !start.subarray(0, length).includes(0);
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -214,7 +234,7 @@ function searchPattern(query, { regex = false } = {}) {
     : new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
 }
 
-function hitFor({ file, lenient, ...page }, line, text, extra = {}) {
+function hitFor({ file, lenient, anyType, ...page }, line, text, extra = {}) {
   return { ...page, line, text, ...extra };
 }
 
@@ -224,7 +244,7 @@ function exactHits(pages, pattern) {
   if (!pattern) return hits;
   for (const page of pages) {
     pageLines(page).forEach((line, i) => {
-      if (pattern.test(line)) hits.push(hitFor(page, i + 1, line.trim()));
+      if (pattern.test(line)) hits.push(hitFor(page, i + 1, detach(line.trim())));
     });
   }
   return hits;

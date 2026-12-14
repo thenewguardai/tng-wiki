@@ -108,6 +108,14 @@ test('rankDocs works in a wiki of one or two pages, and ignores filler words in 
   const common = rankDocs(many, 'garden notes', { limit: 30 });
   assert.equal(common.length, 30);
   assert.equal(common[0].doc.path, 'page-0.md');
+  assert.equal(rankDocs(many, 'garden the', { limit: 30 }).length, 30);
+
+  // A common word beside a word no page has must come back empty, not as
+  // every page that says "the". A whole question in common words with one
+  // word the wiki never uses must still rank.
+  assert.deepEqual(rankDocs(many, 'the zyzzyva'), []);
+  assert.deepEqual(rankDocs(many, 'zyzzyva the quasar garden'), []);
+  assert.equal(rankDocs(many, 'whereabouts of the garden notes', { limit: 30 }).length, 30);
 });
 
 test('the lines shown for a page carry its rarest query word, not the most filler', () => {
@@ -201,6 +209,59 @@ test('inbox captures and raw sources are searched only when asked for, and tagge
     const wikiOnly = searchWiki(root, 'what was wrong with the disk after the power cut');
     assert.ok(wikiOnly.every((h) => h.source === 'wiki'));
   });
+});
+
+test('inbox captures that are not markdown are searched too, and binary files are skipped', () => {
+  withWiki((root) => {
+    writeFileSync(join(root, '_inbox', 'notes.txt'), 'The spare key is under the zyzzyva planter.\nNothing else here.\n');
+    writeFileSync(join(root, '_inbox', 'photo.bin'), Buffer.concat([Buffer.from([0x89, 0x50, 0x00, 0x00]), Buffer.from('zyzzyva planter spare key'), Buffer.alloc(64)]));
+
+    const exact = searchWikiDetailed(root, 'zyzzyva planter', { includeInbox: true });
+    assert.equal(exact.matched, 'exact');
+    assert.deepEqual(exact.hits.map((h) => [h.source, h.path, h.line]), [['inbox', '_inbox/notes.txt', 1]]);
+
+    const ranked = searchWikiDetailed(root, 'where is the spare key kept', { includeInbox: true });
+    assert.equal(ranked.matched, 'words');
+    assert.deepEqual([ranked.hits[0].source, ranked.hits[0].path, ranked.hits[0].rank], ['inbox', '_inbox/notes.txt', 1]);
+    assert.ok(ranked.hits.every((h) => h.path !== '_inbox/photo.bin'));
+
+    assert.equal(searchWikiDetailed(root, 'zyzzyva planter').matched, 'none');
+    assert.deepEqual(Object.keys(exact.hits[0]), ['source', 'path', 'line', 'text']);
+  });
+});
+
+test('hits do not keep the pages they came from in memory', () => {
+  const script = `
+    import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs';
+    import { join } from 'path';
+    import { tmpdir } from 'os';
+    import { searchWikiDetailed } from ${JSON.stringify(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'verbs.js'))};
+    const root = mkdtempSync(join(tmpdir(), 'tng-wiki-heap-'));
+    mkdirSync(join(root, 'wiki'), { recursive: true });
+    const padding = ('lorem ipsum dolor sit amet consectetur\\n').repeat(27000);
+    for (let i = 0; i < 40; i++) {
+      writeFileSync(join(root, 'wiki', 'page-' + i + '.md'), padding + 'the quince harvest ledger for orchard number ' + i + ' is kept here\\n' + padding);
+    }
+    const measure = (query) => {
+      globalThis.gc();
+      const before = process.memoryUsage().heapUsed;
+      const result = searchWikiDetailed(root, query, { limit: 40 });
+      globalThis.gc();
+      return { matched: result.matched, hits: result.hits.length, grew: process.memoryUsage().heapUsed - before, keep: result };
+    };
+    const ranked = measure('where is the quince harvest ledger kept');
+    const exact = measure('quince harvest ledger');
+    rmSync(root, { recursive: true, force: true });
+    console.log(JSON.stringify({ ranked: [ranked.matched, ranked.hits, ranked.grew], exact: [exact.matched, exact.hits, exact.grew] }));
+  `;
+  const r = spawnSync('node', ['--expose-gc', '--input-type=module', '-e', script], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const { ranked, exact } = JSON.parse(r.stdout);
+  assert.deepEqual(ranked.slice(0, 2), ['words', 40]);
+  assert.deepEqual(exact.slice(0, 2), ['exact', 40]);
+  // 40 pages of about 2 MiB each: hits that pinned their pages would hold about 80 MiB.
+  assert.ok(ranked[2] < 8 * 1024 * 1024, 'ranked hits retain ' + ranked[2] + ' bytes');
+  assert.ok(exact[2] < 8 * 1024 * 1024, 'exact hits retain ' + exact[2] + ' bytes');
 });
 
 test('searchAllWikis ranks pages from every wiki against each other and reports how it matched', () => {

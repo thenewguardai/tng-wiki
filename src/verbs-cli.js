@@ -18,13 +18,16 @@ function argValue(args, flag) {
 }
 
 // Every non-flag token, in order, skipping the values of value-taking flags.
-function positionals(args) {
+// `ownValueFlags` are value-taking flags of the calling verb alone: skipping
+// their value for every verb would let `ground --update-lock --limit 1` pass
+// as if the stray "1" belonged to something.
+function positionals(args, ownValueFlags = []) {
   const out = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--wiki' || a === '--page') { i++; continue; } // skip value-taking flags
-    // --limit's value is a number; a flag right after it is a flag, not the value.
-    if (a === '--limit') { if (args[i + 1] !== undefined && !args[i + 1].startsWith('--')) i++; continue; }
+    // A flag right after one of these is a flag, not its value.
+    if (ownValueFlags.includes(a)) { if (args[i + 1] !== undefined && !args[i + 1].startsWith('--')) i++; continue; }
     if (a.startsWith('--')) continue;
     out.push(a);
   }
@@ -34,8 +37,8 @@ function positionals(args) {
 // Surplus positionals are an error, not noise: silently ignoring them let a
 // mistyped invocation fall through wiki resolution and operate on the DEFAULT
 // wiki - with --update-lock, a write to a wiki nobody named (#47).
-function rejectSurplus(verb, args, allowed = 0, hint = null) {
-  const extra = positionals(args).slice(allowed);
+function rejectSurplus(verb, args, allowed = 0, hint = null, ownValueFlags = []) {
+  const extra = positionals(args, ownValueFlags).slice(allowed);
   if (extra.length === 0) return;
   const takes = allowed === 0 ? 'takes no positional arguments' : `takes only ${allowed} positional argument${allowed === 1 ? '' : 's'}`;
   throw new Error(`unknown argument "${extra[0]}" - \`${verb}\` ${takes}. ${hint ?? `Did you mean --wiki ${extra[0]}?`}`);
@@ -107,8 +110,8 @@ export async function runSearch(args) {
     if (!value || !/^[1-9]\d*$/.test(value)) throw new Error('--limit takes a whole number of pages, 1 or more, as a separate word: --limit 5');
     limit = Number(value);
   }
-  rejectSurplus('search', args, 1, 'Quote multi-word queries: tng-wiki search "two words".');
-  const query = positionals(args)[0];
+  rejectSurplus('search', args, 1, 'Quote multi-word queries: tng-wiki search "two words".', ['--limit']);
+  const query = positionals(args, ['--limit'])[0];
   if (!query) {
     process.stderr.write('Usage: tng-wiki search <query> [--wiki <slug> | --all-wikis] [--regex] [--exact] [--limit <n>] [--include-raw] [--include-inbox] [--include-leads] [--json]\n');
     process.exit(1);
